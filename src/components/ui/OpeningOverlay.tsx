@@ -66,13 +66,13 @@ export function OpeningOverlay({ visible, onAccept, onInteract }: OpeningOverlay
       OPENING_COPY.noMessages[(nextAttempt - 1) % OPENING_COPY.noMessages.length]
     );
 
-    const isTouch = window.matchMedia('(pointer: coarse)').matches;
-    const rangeX = isTouch ? 64 : 155;
-    const rangeY = isTouch ? 28 : 54;
+    const isTouch = window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 768;
+    const rangeX = isTouch ? 36 : 155;
+    const rangeY = isTouch ? 18 : 54;
     const dirX = Math.random() > 0.5 ? 1 : -1;
     const dirY = Math.random() > 0.5 ? 1 : -1;
-    const newX = dirX * (rangeX * 0.48 + Math.random() * rangeX * 0.52);
-    const newY = dirY * (rangeY * 0.3 + Math.random() * rangeY * 0.7);
+    const newX = dirX * (rangeX * 0.42 + Math.random() * rangeX * 0.58);
+    const newY = dirY * (rangeY * 0.28 + Math.random() * rangeY * 0.72);
     if (!isTouch || isClick) {
       setNoOffset({ x: newX, y: newY });
     }

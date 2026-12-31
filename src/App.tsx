@@ -12,6 +12,8 @@ import {
   Film,
   Grid2x2,
   Mail,
+  RotateCcw,
+  RotateCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -59,6 +61,7 @@ export function App() {
   const [hoveredMemory, setHoveredMemory] = useState<MemoryItem | null>(null);
   const [selectedMemory, setSelectedMemory] = useState<MemoryItem | null>(null);
   const [focusMemoryPos, setFocusMemoryPos] = useState<THREE.Vector3 | null>(null);
+  const [roomTurnSignal, setRoomTurnSignal] = useState<{ dir: -1 | 1; seq: number } | null>(null);
   const [showGalleryGrid, setShowGalleryGrid] = useState(false);
   const [letterBoxOpen, setLetterBoxOpen] = useState(false);
   const [hoveringLetterBox, setHoveringLetterBox] = useState(false);
@@ -359,6 +362,10 @@ export function App() {
     [activeRoom]
   );
 
+  const handleTurnRoom = useCallback((dir: -1 | 1) => {
+    setRoomTurnSignal((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   const handleSelectMemory = useCallback((memory: MemoryItem, worldPos: THREE.Vector3) => {
     audioEngine.unlock();
     setFocusMemoryPos(worldPos.clone());
@@ -409,6 +416,7 @@ export function App() {
           openingDoorRoom={openingDoorRoom}
           doorPhase={doorPhase}
           focusMemoryPos={focusMemoryPos}
+          roomTurnSignal={roomTurnSignal}
           controlsEnabled={!selectedMemory && !letterBoxOpen && !loading}
           isMobile={isMobile}
           onHoverDoor={setHoveredDoor}
@@ -650,6 +658,28 @@ export function App() {
             )}
           </div>
 
+          <div className="room-turn-bar" role="group" aria-label="Turn around room">
+            <button
+              type="button"
+              className="room-turn-btn"
+              onClick={() => handleTurnRoom(-1)}
+              aria-label="Turn left"
+            >
+              <RotateCcw size={15} />
+              <span>Turn Left</span>
+            </button>
+            <span className="room-turn-hint">Swipe to look 360°</span>
+            <button
+              type="button"
+              className="room-turn-btn"
+              onClick={() => handleTurnRoom(1)}
+              aria-label="Turn right"
+            >
+              <span>Turn Right</span>
+              <RotateCw size={15} />
+            </button>
+          </div>
+
           <div className="room-footer-nav">
             <button
               type="button"
@@ -699,7 +729,14 @@ export function App() {
                   >
                     <div className="room-strip-thumb">
                       {mem.type === 'video' && !mem.poster ? (
-                        <video src={mem.src} muted playsInline preload="metadata" />
+                        isMobile && activeRoom.memories.length > 16 ? (
+                          <div className="room-strip-video-fallback" aria-hidden="true">
+                            <Film size={24} />
+                            <span>Tap to play</span>
+                          </div>
+                        ) : (
+                          <video src={mem.src} muted playsInline preload="metadata" />
+                        )
                       ) : (
                         <img src={mem.type === 'video' ? mem.poster || mem.src : mem.src} alt={mem.title} loading="lazy" />
                       )}

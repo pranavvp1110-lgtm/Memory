@@ -305,8 +305,29 @@ export function FloatingMemoryFrame({
     }
   });
 
-  const handleClick = (e: { stopPropagation: () => void }) => {
+  const lastPointerDown = useRef<{ x: number; y: number } | null>(null);
+
+  const handlePointerDown = (e: { clientX?: number; clientY?: number; nativeEvent?: PointerEvent }) => {
+    const cx = e.nativeEvent?.clientX ?? e.clientX ?? 0;
+    const cy = e.nativeEvent?.clientY ?? e.clientY ?? 0;
+    lastPointerDown.current = { x: cx, y: cy };
+  };
+
+  const handleClick = (e: {
+    stopPropagation: () => void;
+    delta?: number;
+    nativeEvent?: MouseEvent | PointerEvent;
+  }) => {
     e.stopPropagation();
+    // Ignore accidental taps triggered at the end of a swipe-to-turn gesture
+    if (typeof e.delta === 'number' && e.delta > 10) return;
+    if (lastPointerDown.current && e.nativeEvent) {
+      const moved = Math.hypot(
+        e.nativeEvent.clientX - lastPointerDown.current.x,
+        e.nativeEvent.clientY - lastPointerDown.current.y
+      );
+      if (moved > 10) return;
+    }
     const wp = new THREE.Vector3();
     groupRef.current?.getWorldPosition(wp);
     onSelect(memory, wp);
@@ -317,6 +338,7 @@ export function FloatingMemoryFrame({
       ref={groupRef}
       position={position}
       rotation={rotation}
+      onPointerDown={handlePointerDown}
       onPointerOver={(e) => {
         e.stopPropagation();
         setHovered(true);

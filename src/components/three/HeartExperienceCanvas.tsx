@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useRef } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Environment, Lightformer, OrbitControls } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
@@ -13,6 +13,220 @@ import { JourneyTunnelScene } from './JourneyTunnelScene';
 import { HallwayScene } from './HallwayScene';
 import { MemoryRoomScene } from './MemoryRoomScene';
 
+/**
+ * Natural 360° swipe-to-turn controller for inside Memory Rooms.
+ * Works smoothly on mobile touch (1-finger swipe + 2-finger pinch zoom)
+ * and desktop mouse (drag + wheel zoom) with silky inertia.
+ */
+function RoomSwipeControls({
+  activeRoom,
+  enabled,
+  isMobile,
+  focusMemoryPos,
+  turnSignal,
+}: {
+  activeRoom: MemoryRoom;
+  enabled: boolean;
+  isMobile: boolean;
+  focusMemoryPos: THREE.Vector3 | null;
+  turnSignal: { dir: -1 | 1; seq: number } | null;
+}) {
+  const { camera, gl } = useThree();
+  const isLarge = activeRoom.memories.length > 5;
+  const isGold = Boolean(activeRoom.isGrandGolden);
+  const tierCount = activeRoom.memories.length > 20 ? 3 : activeRoom.memories.length > 12 ? 2 : 1;
+
+  // Center eye height matched to the circular frame tiers so all memories are easy to see
+  const baseEyeY = isGold
+    ? isLarge
+      ? 6.2
+      : 4.0
+    : tierCount === 3
+      ? 5.0
+      : tierCount === 2
+        ? 3.9
+        : 3.0;
+  const centerZ = isLarge ? -0.5 : 3.2;
+
+  const targetYaw = useRef(0);
+  const targetPitch = useRef(0);
+  const currentYaw = useRef(0);
+  const currentPitch = useRef(0);
+  const velYaw = useRef(0);
+  const velPitch = useRef(0);
+  const baseFov = isMobile ? 64 : 52;
+  const targetFov = useRef(baseFov);
+
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const lastPinchDist = useRef<number | null>(null);
+  const dragging = useRef(false);
+
+  // Place camera cleanly inside the room center when entering or switching rooms
+  useEffect(() => {
+    targetYaw.current = 0;
+    targetPitch.current = 0;
+    currentYaw.current = 0;
+    currentPitch.current = 0;
+    velYaw.current = 0;
+    velPitch.current = 0;
+    targetFov.current = baseFov;
+
+    camera.position.set(0, baseEyeY, centerZ);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.set(0, 0, 0);
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.fov = baseFov;
+      camera.updateProjectionMatrix();
+    }
+  }, [activeRoom.id, baseEyeY, centerZ, baseFov, camera]);
+
+  // Turn camera smoothly when user taps on-screen Turn Left / Turn Right arrows
+  useEffect(() => {
+    if (!turnSignal) return;
+    // dir = -1 turns view left (+yaw), dir = +1 turns view right (-yaw)
+    targetYaw.current += -turnSignal.dir * (Math.PI / 3);
+    velYaw.current = 0;
+  }, [turnSignal]);
+
+  // Smoothly face a tapped memory frame
+  useEffect(() => {
+    if (!focusMemoryPos) return;
+    const dx = focusMemoryPos.x - camera.position.x;
+    const dy = focusMemoryPos.y - camera.position.y;
+    const dz = focusMemoryPos.z - camera.position.z;
+    const horiz = Math.hypot(dx, dz);
+    if (horiz < 0.01) return;
+    const desiredYaw = Math.atan2(-dx, -dz);
+    const desiredPitch = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -0.58, 0.65);
+
+    // Take shortest angular path around the 360° circle
+    let diff = desiredYaw - targetYaw.current;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    targetYaw.current += diff;
+    targetPitch.current = desiredPitch;
+    velYaw.current = 0;
+    velPitch.current = 0;
+  }, [focusMemoryPos, camera]);
+
+  // Touch & mouse listeners directly on the WebGL canvas
+  useEffect(() => {
+    if (!enabled) return;
+    const dom = gl.domElement;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.current.size === 1) {
+        dragging.current = true;
+        velYaw.current = 0;
+        velPitch.current = 0;
+        lastPinchDist.current = null;
+      } else if (pointers.current.size === 2) {
+        dragging.current = false;
+        const pts = Array.from(pointers.current.values());
+        lastPinchDist.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const prev = pointers.current.get(e.pointerId);
+      if (!prev) return;
+      const cur = { x: e.clientX, y: e.clientY };
+      pointers.current.set(e.pointerId, cur);
+
+      if (pointers.current.size === 1 && dragging.current) {
+        const dx = cur.x - prev.x;
+        const dy = cur.y - prev.y;
+        const sens = isMobile ? 0.0068 : 0.0046;
+        // Dragging right pulls the world right (camera turns left: +yaw)
+        targetYaw.current += dx * sens;
+        targetPitch.current = THREE.MathUtils.clamp(
+          targetPitch.current + dy * sens * 0.85,
+          -0.62,
+          0.68
+        );
+        velYaw.current = dx * sens * 0.85;
+        velPitch.current = dy * sens * 0.65;
+      } else if (pointers.current.size === 2) {
+        const pts = Array.from(pointers.current.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (lastPinchDist.current !== null) {
+          const delta = lastPinchDist.current - dist;
+          targetFov.current = THREE.MathUtils.clamp(targetFov.current + delta * 0.14, 34, 80);
+        }
+        lastPinchDist.current = dist;
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      pointers.current.delete(e.pointerId);
+      if (pointers.current.size < 2) lastPinchDist.current = null;
+      if (pointers.current.size === 0) dragging.current = false;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      targetFov.current = THREE.MathUtils.clamp(targetFov.current + e.deltaY * 0.035, 34, 80);
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    dom.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      dom.removeEventListener('wheel', onWheel);
+      pointers.current.clear();
+      dragging.current = false;
+    };
+  }, [enabled, gl, isMobile]);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+
+    // Apply gentle flick momentum after releasing swipe
+    if (!dragging.current) {
+      targetYaw.current += velYaw.current * (dt * 60) * 0.28;
+      targetPitch.current = THREE.MathUtils.clamp(
+        targetPitch.current + velPitch.current * (dt * 60) * 0.22,
+        -0.62,
+        0.68
+      );
+      const decay = Math.pow(0.88, dt * 60);
+      velYaw.current *= decay;
+      velPitch.current *= decay;
+      if (Math.abs(velYaw.current) < 0.0001) velYaw.current = 0;
+      if (Math.abs(velPitch.current) < 0.0001) velPitch.current = 0;
+    }
+
+    const smooth = 1 - Math.exp(-10 * dt);
+    currentYaw.current = THREE.MathUtils.lerp(currentYaw.current, targetYaw.current, smooth);
+    currentPitch.current = THREE.MathUtils.lerp(currentPitch.current, targetPitch.current, smooth);
+
+    camera.position.set(0, baseEyeY, centerZ);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = currentYaw.current;
+    camera.rotation.x = currentPitch.current;
+    camera.rotation.z = 0;
+
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const nextFov = THREE.MathUtils.lerp(camera.fov, targetFov.current, smooth);
+      if (Math.abs(nextFov - camera.fov) > 0.02) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
+    }
+  });
+
+  return null;
+}
+
 interface CameraRigProps {
   stage: SceneStage;
   currentFloor: number;
@@ -22,6 +236,7 @@ interface CameraRigProps {
   focusMemoryPos: THREE.Vector3 | null;
   journeyProgress: number;
   controlsEnabled: boolean;
+  isMobile: boolean;
 }
 
 function CameraRig({
@@ -33,6 +248,7 @@ function CameraRig({
   focusMemoryPos,
   journeyProgress,
   controlsEnabled,
+  isMobile,
 }: CameraRigProps) {
   const { camera } = useThree();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
@@ -43,22 +259,24 @@ function CameraRig({
     if (controls) gsap.killTweensOf(controls.target);
 
     if (stage === 'opening') {
-      camera.position.set(0, 0.35, 8.2);
-      camera.lookAt(0, 0.25, 0);
+      const z = isMobile ? 10.6 : 8.2;
+      const y = isMobile ? 0.05 : 0.35;
+      camera.position.set(0, y, z);
+      camera.lookAt(0, isMobile ? -0.35 : 0.25, 0);
       if (controls) {
-        controls.target.set(0, 0.25, 0);
+        controls.target.set(0, isMobile ? -0.35 : 0.25, 0);
         controls.update();
       }
     } else if (stage === 'journey') {
-      camera.position.set(0, 0, 7.2);
+      camera.position.set(0, 0, isMobile ? 8.2 : 7.2);
       camera.lookAt(0, 0, -25);
     } else if (stage === 'hallway' && !openingDoorRoom) {
       const floorY = (currentFloor - 1) * FLOOR_HEIGHT;
       const isTopGold = currentFloor === TOTAL_FLOORS;
-      // Clear unobstructed view across all 4 doors (or centered on the HUGE Golden Door!)
-      const camZ = isTopGold ? 11.4 : 8.6;
+      // Pull back slightly on narrow portrait phones so doors & Golden Letter Box frame cleanly
+      const camZ = isTopGold ? (isMobile ? 14.8 : 11.4) : isMobile ? 12.8 : 8.6;
       const camY = floorY + (isTopGold ? 4.4 : 3.2);
-      const lookY = floorY + (isTopGold ? 5.2 : 3.0);
+      const lookY = floorY + (isTopGold ? 5.0 : 3.0);
       const lookZ = isTopGold ? -13.5 : -11.5;
 
       gsap.to(camera.position, {
@@ -80,24 +298,8 @@ function CameraRig({
       } else {
         camera.lookAt(0, lookY, lookZ);
       }
-    } else if (stage === 'room' && activeRoom) {
-      const isGold = Boolean(activeRoom.isGrandGolden);
-      const isLarge = activeRoom.memories.length > 5;
-      // Stand near the center of large 360° galleries so every frame wraps around her beautifully!
-      const startZ = isGold ? 13.5 : isLarge ? 3.8 : 7.4;
-      const endZ = isGold ? 9.6 : isLarge ? 2.4 : 4.6;
-      const endY = isGold ? 4.0 : isLarge ? 3.2 : 2.45;
-      gsap.fromTo(
-        camera.position,
-        { x: 0, y: isGold ? 4.2 : 2.8, z: startZ },
-        { x: 0, y: endY, z: endZ, duration: 1.35, ease: 'power3.out' }
-      );
-      if (controls) {
-        controls.target.set(0, isGold ? 4.2 : isLarge ? 3.3 : 2.45, isGold ? -3.2 : isLarge ? -0.5 : -2.5);
-        controls.update();
-      }
     }
-  }, [stage, currentFloor, activeRoom, openingDoorRoom, camera]);
+  }, [stage, currentFloor, activeRoom, openingDoorRoom, camera, isMobile]);
 
   // 3-Beat Cinematic Door Entry:
   //  1) 'approach' — glide straight up close to the closed door
@@ -192,23 +394,24 @@ function CameraRig({
     camera.lookAt(0, 0, -48);
   }, [stage, journeyProgress, camera]);
 
-  const isGoldRoom = stage === 'room' && Boolean(activeRoom?.isGrandGolden);
-  const isLargeGalleryRoom = stage === 'room' && (activeRoom?.memories.length ?? 0) > 5;
+  if (stage === 'room') return null;
 
   return (
     <OrbitControls
       ref={controlsRef}
-      enabled={controlsEnabled && (stage === 'hallway' || stage === 'room') && !openingDoorRoom}
-      enableZoom={stage === 'hallway' || stage === 'room'}
+      enabled={controlsEnabled && stage === 'hallway' && !openingDoorRoom}
+      enableZoom={stage === 'hallway'}
       enablePan={false}
       enableDamping
       dampingFactor={0.05}
-      minDistance={isGoldRoom ? 6.0 : isLargeGalleryRoom ? 1.8 : stage === 'room' ? 4.2 : 6.0}
-      maxDistance={isGoldRoom ? 18.0 : isLargeGalleryRoom ? 8.5 : stage === 'room' ? 8.8 : 26.0}
+      rotateSpeed={isMobile ? 0.65 : 0.75}
+      touches={{ ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE }}
+      minDistance={6.0}
+      maxDistance={28.0}
       minPolarAngle={Math.PI * 0.22}
       maxPolarAngle={Math.PI * 0.62}
-      minAzimuthAngle={isLargeGalleryRoom ? -Infinity : stage === 'hallway' ? -1.15 : -0.9}
-      maxAzimuthAngle={isLargeGalleryRoom ? Infinity : stage === 'hallway' ? 1.15 : 0.9}
+      minAzimuthAngle={-1.45}
+      maxAzimuthAngle={1.45}
     />
   );
 }
@@ -223,6 +426,7 @@ interface HeartExperienceCanvasProps {
   openingDoorRoom: MemoryRoom | null;
   doorPhase: DoorPhase;
   focusMemoryPos: THREE.Vector3 | null;
+  roomTurnSignal: { dir: -1 | 1; seq: number } | null;
   controlsEnabled: boolean;
   isMobile: boolean;
   onHoverDoor: (room: MemoryRoom | null) => void;
@@ -244,6 +448,7 @@ export function HeartExperienceCanvas({
   openingDoorRoom,
   doorPhase,
   focusMemoryPos,
+  roomTurnSignal,
   controlsEnabled,
   isMobile,
   onHoverDoor,
@@ -290,7 +495,18 @@ export function HeartExperienceCanvas({
         focusMemoryPos={focusMemoryPos}
         journeyProgress={journeyProgress}
         controlsEnabled={controlsEnabled}
+        isMobile={isMobile}
       />
+
+      {stage === 'room' && activeRoom && (
+        <RoomSwipeControls
+          activeRoom={activeRoom}
+          enabled={controlsEnabled}
+          isMobile={isMobile}
+          focusMemoryPos={focusMemoryPos}
+          turnSignal={roomTurnSignal}
+        />
+      )}
 
       <Suspense fallback={null}>
         {stage === 'opening' && (
